@@ -1,9 +1,9 @@
 # ============================================================
 # TimeLens CI/CD
 # main push → self-hosted runner → docker compose
-# 빌드타임 NEXT_PUBLIC_* : repo secrets
-# 런타임 keys (GOOGLE_GENAI_API_KEY / FIREBASE_SERVICE_ACCOUNT_KEY /
-#              GOOGLE_PLACES_API_KEY)             : GCP Secret Manager
+# 빌드타임 NEXT_PUBLIC_* : repo secrets (Client SDK 설정 포함)
+# 런타임 keys (GOOGLE_GENAI_API_KEY 필수 / GOOGLE_PLACES_API_KEY 선택)
+#   : GCP Secret Manager
 # ============================================================
 
 name: Deploy
@@ -46,6 +46,15 @@ jobs:
           git fetch origin main
           git reset --hard origin/main
 
+      - name: Verify Secret Manager access
+        run: |
+          set -euo pipefail
+          echo "Active account:"
+          gcloud auth list --filter=status:ACTIVE --format='value(account)'
+          echo ""
+          echo "Available secrets in project '$PROJECT_ID' (names only):"
+          gcloud secrets list --project="$PROJECT_ID" --format='value(name)'
+
       - name: Fetch runtime secrets and write .env
         env:
           SEC_APP_URL:  ${{ secrets.NEXT_PUBLIC_APP_URL }}
@@ -56,11 +65,37 @@ jobs:
           SEC_MAPS:     ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
         run: |
           set -euo pipefail
-          GENAI=$(gcloud secrets versions access latest --secret=GOOGLE_GENAI_API_KEY  --project="$PROJECT_ID")
-          PLACES=$(gcloud secrets versions access latest --secret=GOOGLE_PLACES_API_KEY --project="$PROJECT_ID")
-          FB_SA_RAW=$(gcloud secrets versions access latest --secret=FIREBASE_SERVICE_ACCOUNT_KEY --project="$PROJECT_ID")
-          # raw JSON → one line (env_file 은 multiline 미지원)
-          FB_SA=$(printf '%s' "$FB_SA_RAW" | python3 -c 'import sys,json; print(json.dumps(json.loads(sys.stdin.read())))')
+          shopt -s inherit_errexit
+
+          # Helper: gcloud secrets versions access, with required/optional handling.
+          # stderr 는 따로 capture 해서 secret 값 자체는 로그에 안 나가도록.
+          fetch_secret() {
+            local name="$1" required="${2:-required}"
+            local out err value
+            out=$(mktemp); err=$(mktemp)
+            if ! gcloud secrets versions access latest --secret="$name" --project="$PROJECT_ID" >"$out" 2>"$err"; then
+              if [ "$required" = "optional" ]; then
+                echo "::warning::Optional secret '$name' not accessible — leaving blank"
+                rm -f "$out" "$err"
+                printf ''
+                return 0
+              fi
+              echo "::error::Failed to access required secret '$name'"
+              sed 's/^/  /' "$err" >&2
+              rm -f "$out" "$err"
+              exit 1
+            fi
+            value=$(cat "$out")
+            rm -f "$out" "$err"
+            if [ -z "$value" ] && [ "$required" = "required" ]; then
+              echo "::error::Required secret '$name' resolved to empty value"
+              exit 1
+            fi
+            printf '%s' "$value"
+          }
+
+          GENAI=$(fetch_secret GOOGLE_GENAI_API_KEY required)
+          PLACES=$(fetch_secret GOOGLE_PLACES_API_KEY optional)
 
           umask 077
           {
@@ -73,7 +108,6 @@ jobs:
             printf 'GOOGLE_GENAI_API_KEY=%s\n'             "$GENAI"
             printf 'GOOGLE_GENAI_USE_VERTEXAI=FALSE\n'
             printf 'GOOGLE_CLOUD_PROJECT=%s\n'             "$PROJECT_ID"
-            printf "FIREBASE_SERVICE_ACCOUNT_KEY='%s'\n"   "$FB_SA"
             printf 'GOOGLE_PLACES_API_KEY=%s\n'            "$PLACES"
             printf 'HOST_PORT=%s\n'                        "${{ vars.HOST_PORT }}"
           } > "${{ vars.DEPLOY_DIR }}/.env"
