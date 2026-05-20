@@ -123,6 +123,13 @@ jobs:
         run: |
           set -euo pipefail
           cd "${{ vars.DEPLOY_DIR }}"
+          # Use an isolated empty Docker config for this job. Default config on
+          # this host points at a credsStore that requires a desktop session
+          # to unlock, which the runner doesn't have. Public images can be
+          # pulled anonymously without any stored credentials.
+          DOCKER_CONFIG=$(mktemp -d)
+          export DOCKER_CONFIG
+          echo '{}' > "$DOCKER_CONFIG/config.json"
           docker compose up -d --build
 
       - name: Health check
