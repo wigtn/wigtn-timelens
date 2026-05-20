@@ -124,20 +124,22 @@ jobs:
           set -euo pipefail
           cd "${{ vars.DEPLOY_DIR }}"
 
-          # Mirror the host docker config into an isolated dir for this job,
-          # but strip credsStore/credHelpers — those reference a keychain that
-          # only an interactive desktop session can unlock. CLI plugins are
-          # symlinked so `docker compose` and `docker buildx` still resolve.
+          # Mirror the host docker config dir (cli-plugins, contexts, buildx,
+          # …) into an isolated location, then replace config.json with one
+          # that has credsStore/credHelpers stripped. The keychain referenced
+          # by the default credsStore can only be unlocked by an interactive
+          # desktop session, which the runner does not have.
           DOCKER_CONFIG=$(mktemp -d)
           export DOCKER_CONFIG
           SRC_CONFIG="${HOME}/.docker"
-          if [ -d "$SRC_CONFIG/cli-plugins" ]; then
-            mkdir -p "$DOCKER_CONFIG/cli-plugins"
-            for plugin in "$SRC_CONFIG"/cli-plugins/*; do
-              [ -e "$plugin" ] && ln -sf "$plugin" "$DOCKER_CONFIG/cli-plugins/"
+          if [ -d "$SRC_CONFIG" ]; then
+            for entry in "$SRC_CONFIG"/* "$SRC_CONFIG"/.[!.]*; do
+              [ -e "$entry" ] || continue
+              ln -sf "$entry" "$DOCKER_CONFIG/$(basename "$entry")"
             done
           fi
           if [ -f "$SRC_CONFIG/config.json" ]; then
+            rm -f "$DOCKER_CONFIG/config.json"
             jq 'del(.credsStore, .credHelpers, .credsStoreSettings)' \
               "$SRC_CONFIG/config.json" > "$DOCKER_CONFIG/config.json"
           else
