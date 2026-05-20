@@ -123,13 +123,27 @@ jobs:
         run: |
           set -euo pipefail
           cd "${{ vars.DEPLOY_DIR }}"
-          # Use an isolated empty Docker config for this job. Default config on
-          # this host points at a credsStore that requires a desktop session
-          # to unlock, which the runner doesn't have. Public images can be
-          # pulled anonymously without any stored credentials.
+
+          # Mirror the host docker config into an isolated dir for this job,
+          # but strip credsStore/credHelpers — those reference a keychain that
+          # only an interactive desktop session can unlock. CLI plugins are
+          # symlinked so `docker compose` and `docker buildx` still resolve.
           DOCKER_CONFIG=$(mktemp -d)
           export DOCKER_CONFIG
-          echo '{}' > "$DOCKER_CONFIG/config.json"
+          SRC_CONFIG="${HOME}/.docker"
+          if [ -d "$SRC_CONFIG/cli-plugins" ]; then
+            mkdir -p "$DOCKER_CONFIG/cli-plugins"
+            for plugin in "$SRC_CONFIG"/cli-plugins/*; do
+              [ -e "$plugin" ] && ln -sf "$plugin" "$DOCKER_CONFIG/cli-plugins/"
+            done
+          fi
+          if [ -f "$SRC_CONFIG/config.json" ]; then
+            jq 'del(.credsStore, .credHelpers, .credsStoreSettings)' \
+              "$SRC_CONFIG/config.json" > "$DOCKER_CONFIG/config.json"
+          else
+            echo '{}' > "$DOCKER_CONFIG/config.json"
+          fi
+
           docker compose up -d --build
 
       - name: Health check
