@@ -68,19 +68,21 @@ jobs:
           SEC_MAPS:     ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
         run: |
           set -euo pipefail
-          shopt -s inherit_errexit
+          # macOS ships bash 3.2 so `shopt -s inherit_errexit` is unavailable.
+          # Avoid command substitution for the fetch helper — write the result
+          # into FETCH_RESULT instead, so `exit 1` inside the function
+          # terminates the script as expected.
 
-          # Helper: gcloud secrets versions access, with required/optional handling.
-          # stderr 는 따로 capture 해서 secret 값 자체는 로그에 안 나가도록.
+          FETCH_RESULT=""
           fetch_secret() {
             local name="$1" required="${2:-required}"
             local out err value
             out=$(mktemp); err=$(mktemp)
+            FETCH_RESULT=""
             if ! gcloud secrets versions access latest --secret="$name" --project="$PROJECT_ID" >"$out" 2>"$err"; then
               if [ "$required" = "optional" ]; then
                 echo "::warning::Optional secret '$name' not accessible — leaving blank"
                 rm -f "$out" "$err"
-                printf ''
                 return 0
               fi
               echo "::error::Failed to access required secret '$name'"
@@ -94,11 +96,13 @@ jobs:
               echo "::error::Required secret '$name' resolved to empty value"
               exit 1
             fi
-            printf '%s' "$value"
+            FETCH_RESULT="$value"
           }
 
-          GENAI=$(fetch_secret GOOGLE_GENAI_API_KEY required)
-          PLACES=$(fetch_secret GOOGLE_PLACES_API_KEY optional)
+          fetch_secret GOOGLE_GENAI_API_KEY required
+          GENAI="$FETCH_RESULT"
+          fetch_secret GOOGLE_PLACES_API_KEY optional
+          PLACES="$FETCH_RESULT"
 
           umask 077
           {
