@@ -46,14 +46,17 @@ jobs:
           git fetch origin main
           git reset --hard origin/main
 
-      - name: Verify Secret Manager access
+      - name: Verify Secret Manager access (diagnostic only)
         run: |
-          set -euo pipefail
+          # Diagnostic step — never blocks the deploy. The real access check
+          # is each individual `versions access` call in the next step.
+          set -uo pipefail
           echo "Active account:"
-          gcloud auth list --filter=status:ACTIVE --format='value(account)'
+          gcloud auth list --filter=status:ACTIVE --format='value(account)' || true
           echo ""
-          echo "Available secrets in project '$PROJECT_ID' (names only):"
-          gcloud secrets list --project="$PROJECT_ID" --format='value(name)'
+          echo "Attempting 'secrets list' (requires viewer role — non-fatal):"
+          gcloud secrets list --project="$PROJECT_ID" --format='value(name)' \
+            || echo "  (list permission unavailable — individual versions.access still works per-secret)"
 
       - name: Fetch runtime secrets and write .env
         env:
