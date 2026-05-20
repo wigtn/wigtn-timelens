@@ -120,15 +120,22 @@ jobs:
           } > "${{ vars.DEPLOY_DIR }}/.env"
 
       - name: Build and start
+        env:
+          # Force buildx to use the plain `default` builder rather than the
+          # Docker-Desktop-managed one, which expects a keychain-backed
+          # credential helper not available in this headless context.
+          BUILDX_BUILDER: default
         run: |
           set -euo pipefail
           cd "${{ vars.DEPLOY_DIR }}"
 
           # Mirror the host docker config dir (cli-plugins, contexts, buildx,
           # …) into an isolated location, then replace config.json with one
-          # that has credsStore/credHelpers stripped. The keychain referenced
-          # by the default credsStore can only be unlocked by an interactive
-          # desktop session, which the runner does not have.
+          # that has credsStore/credHelpers AND currentContext stripped.
+          # - credsStore points at the Desktop keychain helper which only
+          #   works under an interactive GUI session.
+          # - currentContext points at the Desktop-managed context, which
+          #   also requires the keychain to fetch images.
           DOCKER_CONFIG=$(mktemp -d)
           export DOCKER_CONFIG
           SRC_CONFIG="${HOME}/.docker"
@@ -140,7 +147,7 @@ jobs:
           fi
           if [ -f "$SRC_CONFIG/config.json" ]; then
             rm -f "$DOCKER_CONFIG/config.json"
-            jq 'del(.credsStore, .credHelpers, .credsStoreSettings)' \
+            jq 'del(.credsStore, .credHelpers, .credsStoreSettings, .currentContext)' \
               "$SRC_CONFIG/config.json" > "$DOCKER_CONFIG/config.json"
           else
             echo '{}' > "$DOCKER_CONFIG/config.json"
